@@ -1,0 +1,1 @@
+"""Photo Rater application package."""

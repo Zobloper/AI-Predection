@@ -1,0 +1,35 @@
+# Photo Rater settings.
+# Edit this file, then either restart the app or click "Reload settings" in the
+# admin page. If a line is missing or invalid, the built-in default is used.
+
+# Which gender to skip (not rate):
+#   "male"   -> rate women only (default)
+#   "female" -> rate men only
+#   "none"   -> rate everyone
+skip_gender = "male"
+
+# Order photos are shown to the admin:
+#   "random"       -> a random photo each time (default)
+#   "alphabetical" -> by file path, A->Z
+queue_order = "random"
+
+# Auto-retrain the model after this many new ratings. 0 = never (you can still
+# use the "Retrain now" button).
+retrain_every_n_ratings = 5
+
+# How confident the detector must be that something is a face (0.0 - 1.0).
+# Higher = fewer false faces but may miss some; lower = catches more.
+min_detection_confidence = 0.5
+
+# How many of your ratings are needed before the model starts predicting.
+min_train_samples = 5
+
+# Extra margin around the face when cropping it for display (0.0 - 1.0).
+face_crop_margin = 0.35
+
+# Longest side, in pixels, of the full-photo preview shown in admin.
+preview_max_side = 800
+
+# Admin password. Leave empty ("") to use the ADMIN_PASSWORD environment
+# variable instead (recommended). If both are set, the env var wins.
+admin_password = ""

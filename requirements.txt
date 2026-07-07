@@ -1,0 +1,13 @@
+# Install PyTorch SEPARATELY first (see README) — it needs the CUDA 12.8 build
+# for your RTX 5060 (Blackwell / sm_120). Do NOT rely on a plain `pip install torch`.
+#
+# Then: pip install -r requirements.txt
+
+fastapi
+uvicorn[standard]
+python-multipart
+insightface
+onnxruntime-gpu        # GPU face detection. Swap for `onnxruntime` if CPU-only.
+opencv-python-headless
+numpy
+requests                # only needed for the optional Telegram bot

@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Rater — Admin</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">admin · training</div>
+  <h1>Teach the model</h1>
+  <p class="sub">Rate faces 0–10. The model retrains automatically as you go.</p>
+
+  <!-- login gate -->
+  <div id="gate" class="panel">
+    <label class="small muted">Admin password</label>
+    <div class="row" style="margin-top:8px">
+      <input id="pw" type="password" placeholder="password" style="flex:1">
+      <button class="btn-primary" id="login">Unlock</button>
+    </div>
+    <p id="gateErr" class="small" style="color:var(--danger)"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <!-- stats -->
+    <div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <div class="stat">rated <b id="sRated">0</b> · queue <b id="sQueue">0</b>
+          · public pending <b id="sPub">0</b></div>
+        <div class="stat" id="sModel"></div>
+      </div>
+      <div class="stat" id="sSettings" style="margin-top:8px"></div>
+    </div>
+
+    <!-- review / rate -->
+    <div class="panel">
+      <div class="row" id="modeRow" style="margin-bottom:14px">
+        <button id="modeUnrated" class="btn-primary">Unrated queue</button>
+        <button id="modePublic" class="btn-ghost">Correct public uploads</button>
+      </div>
+      <div id="review">
+        <div class="score-wrap">
+          <img id="rFace" class="face" alt="selected face">
+          <img id="rPrev" class="preview" alt="photo" style="max-width:300px">
+        </div>
+        <div class="small muted" id="rMeta" style="margin:10px 0 4px"></div>
+        <div class="small muted" id="rPath" style="margin:0 0 6px; word-break:break-all"></div>
+        <div class="faces-row" id="facesRow"></div>
+        <div class="rate-grid" id="rateGrid"></div>
+        <div class="row" style="margin-top:12px; justify-content:space-between">
+          <div class="row">
+            <button class="btn-ghost" id="skip">Skip photo</button>
+            <button id="nextPhoto">Next photo &rarr;</button>
+          </div>
+          <span class="small muted" id="rRemain"></span>
+        </div>
+      </div>
+      <div id="reviewEmpty" class="notice hidden">
+        Queue is empty. Upload photos or pull public uploads below.
+      </div>
+    </div>
+
+    <!-- tools -->
+    <div class="panel">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <button id="uploadBtn">Upload training photos</button>
+          <input id="uploadInput" type="file" accept="image/*" multiple class="hidden">
+        </div>
+        <button id="reloadBtn" class="btn-ghost">Reload settings</button>
+        <button id="retrainBtn" class="btn-ghost">Retrain now</button>
+      </div>
+      <p id="toolMsg" class="small muted" style="margin:10px 0 0"></p>
+    </div>
+
+    <!-- recent -->
+    <div class="panel">
+      <div class="small muted">Recent ratings</div>
+      <ul class="recent" id="recent"></ul>
+    </div>
+  </div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let current = null;          // current filename being reviewed
+let currentFaces = [];       // [{index, face, sex, age, is_male, rateable}]
+let selectedIndex = null;    // which face is selected
+let ratedIndices = new Set();// faces already rated for this photo
+let rateableCount = 0;
+let reviewSource = 'unrated'; // 'unrated' or 'public'
+
+// ---- login ----
+$('login').onclick = doLogin;
+$('pw').addEventListener('keydown', e => { if(e.key==='Enter') doLogin(); });
+async function doLogin(){
+  setToken($('pw').value);
+  try{ await refreshStats(); showApp(); }
+  catch(e){ $('gateErr').textContent = 'Wrong password.'; }
+}
+function showApp(){ $('gate').classList.add('hidden'); $('app').classList.remove('hidden');
+  buildRateGrid(); loadNext(); }
+
+// auto-unlock if a token is already stored
+if(getToken()){ refreshStats().then(showApp).catch(()=>{}); }
+
+// ---- rating buttons 0..10 ----
+function buildRateGrid(){
+  const g = $('rateGrid'); g.innerHTML = '';
+  for(let i=0;i<=10;i++){
+    const b = document.createElement('button');
+    b.className = 'r'; b.textContent = i;
+    b.style.background = scoreColor(i);
+    b.onclick = () => submitRating(i);
+    g.appendChild(b);
+  }
+}
+
+// ---- review mode (unrated queue vs public corrections) ----
+function setMode(src){
+  reviewSource = src;
+  $('modeUnrated').className = src === 'unrated' ? 'btn-primary' : 'btn-ghost';
+  $('modePublic').className  = src === 'public'  ? 'btn-primary' : 'btn-ghost';
+  loadNext();
+}
+$('modeUnrated').onclick = () => setMode('unrated');
+$('modePublic').onclick  = () => setMode('public');
+
+// ---- queue ----
+async function loadNext(){
+  const r = await adminFetch('/api/admin/next?source=' + reviewSource);
+  const d = await r.json();
+  if(d.status === 'ok'){
+    current = d.filename;
+    currentFaces = d.faces || [];
+    rateableCount = d.rateable_count || 0;
+    ratedIndices = new Set();
+    $('review').classList.remove('hidden');
+    $('reviewEmpty').classList.add('hidden');
+    $('rPrev').src = d.preview;
+    $('rPath').textContent = current.includes('/') ? 'in: ' + current : current;
+    $('rRemain').textContent =
+      `${d.remaining} ${reviewSource === 'public' ? 'public upload(s)' : 'in queue'}`;
+    renderFaces();
+    // select the first rateable face by default
+    const first = currentFaces.find(f => f.rateable);
+    selectFace(first ? first.index : null);
+  } else {
+    current = null; currentFaces = []; selectedIndex = null;
+    $('review').classList.add('hidden');
+    $('reviewEmpty').textContent = reviewSource === 'public'
+      ? 'No public uploads to correct right now.'
+      : 'Queue is empty. Upload training photos below.';
+    $('reviewEmpty').classList.remove('hidden');
+  }
+}
+
+function renderFaces(){
+  const row = $('facesRow'); row.innerHTML = '';
+  currentFaces.forEach(f => {
+    const el = document.createElement('div');
+    el.className = 'fthumb' + (f.rateable ? '' : ' male');
+    el.dataset.index = f.index;
+    el.innerHTML = `<img src="${f.face}" alt="face ${f.index}">` +
+      (f.rateable ? '' : '<span class="mtag">M</span>');
+    if(f.rateable) el.onclick = () => selectFace(f.index);
+    row.appendChild(el);
+  });
+  // hide the row entirely if there's just one face — nothing to choose
+  $('facesRow').style.display = currentFaces.length > 1 ? 'flex' : 'none';
+}
+
+function selectFace(idx){
+  selectedIndex = idx;
+  const f = currentFaces.find(x => x.index === idx);
+  document.querySelectorAll('.fthumb').forEach(el =>
+    el.classList.toggle('sel', parseInt(el.dataset.index,10) === idx));
+  if(f){
+    $('rFace').src = f.face;
+    $('rMeta').textContent =
+      (currentFaces.length > 1 ? `face ${idx+1} of ${currentFaces.length} · ` : '') +
+      `${f.sex==='M'?'male':'female'}${f.age>=0?`, ~${f.age}y`:''}` +
+      (rateableCount > 1 ? ' · tap a number, then pick another face or Next photo' : '');
+  }
+}
+
+function markFaceRated(idx, score){
+  ratedIndices.add(idx);
+  const el = document.querySelector(`.fthumb[data-index="${idx}"]`);
+  if(el){
+    el.classList.add('rated');
+    let b = el.querySelector('.badge');
+    if(!b){ b = document.createElement('span'); b.className='badge'; el.appendChild(b); }
+    b.textContent = Number(score).toFixed(0);
+    b.style.background = scoreColor(score);
+  }
+}
+
+function nextUnratedRateable(){
+  const f = currentFaces.find(x => x.rateable && !ratedIndices.has(x.index));
+  return f ? f.index : null;
+}
+
+async function submitRating(score){
+  if(!current || selectedIndex == null) return;
+  const fd = new FormData();
+  fd.append('filename', current);
+  fd.append('face_index', selectedIndex);
+  fd.append('score', score);
+  fd.append('source', reviewSource);
+  let d = {};
+  try{
+    const r = await adminFetch('/api/admin/rate', {method:'POST', body:fd});
+    d = await r.json();
+    if(!r.ok) $('rMeta').textContent = 'Rating failed (' + r.status + ').';
+  }catch(e){
+    $('rMeta').textContent = 'Rating failed — check the password / server.';
+  }
+  await refreshStats();
+
+  if(d.status === 'gone'){ await loadNext(); return; }
+  if(d.status !== 'ok'){ return; }
+
+  markFaceRated(selectedIndex, score);
+
+  if(rateableCount <= 1){
+    await advancePhoto();             // single face -> straight to next photo
+  } else {
+    const nxt = nextUnratedRateable();
+    if(nxt != null) selectFace(nxt);  // move to the next unrated face
+    else await advancePhoto();        // all faces done -> next photo
+  }
+}
+
+async function advancePhoto(){
+  if(current){
+    const fd = new FormData();
+    fd.append('filename', current); fd.append('source', reviewSource);
+    await adminFetch('/api/admin/advance', {method:'POST', body:fd});
+  }
+  await loadNext();
+}
+
+$('nextPhoto').onclick = advancePhoto;
+
+$('skip').onclick = async () => {
+  if(!current) return;
+  const fd = new FormData();
+  fd.append('filename', current); fd.append('source', reviewSource);
+  await adminFetch('/api/admin/skip', {method:'POST', body:fd});
+  await loadNext();
+};
+
+// keyboard: 0-9 rate, '-'/'=' = 10, arrows switch face
+document.addEventListener('keydown', e => {
+  if($('app').classList.contains('hidden')) return;
+  if(!current) return;
+  if(document.activeElement && document.activeElement.tagName === 'INPUT') return;
+  if(e.key >= '0' && e.key <= '9') submitRating(parseInt(e.key,10));
+  else if(e.key === '-' || e.key === '=') submitRating(10);
+  else if(e.key === 'ArrowLeft' || e.key === 'ArrowRight'){
+    const r = currentFaces.filter(f => f.rateable).map(f => f.index);
+    if(r.length < 2) return;
+    let pos = r.indexOf(selectedIndex);
+    pos = (pos + (e.key === 'ArrowRight' ? 1 : -1) + r.length) % r.length;
+    selectFace(r[pos]);
+  }
+});
+
+// ---- tools ----
+$('uploadBtn').onclick = () => $('uploadInput').click();
+$('uploadInput').onchange = async () => {
+  const fd = new FormData();
+  for(const f of $('uploadInput').files) fd.append('files', f);
+  $('toolMsg').textContent = 'Uploading…';
+  const r = await adminFetch('/api/admin/upload', {method:'POST', body:fd});
+  const d = await r.json();
+  $('toolMsg').textContent = `Added ${d.added} photo(s) to the queue.`;
+  await refreshStats(); if(!current) await loadNext();
+};
+
+$('reloadBtn').onclick = async () => {
+  $('toolMsg').textContent = 'Reloading settings…';
+  const r = await adminFetch('/api/admin/reload_settings', {method:'POST'});
+  const d = await r.json();
+  $('toolMsg').textContent = 'Settings reloaded.';
+  await refreshStats();
+  await loadNext();   // apply new skip-gender / queue-order immediately
+};
+
+$('retrainBtn').onclick = async () => {
+  $('toolMsg').innerHTML = '<span class="spin"></span> Retraining…';
+  const r = await adminFetch('/api/admin/retrain', {method:'POST'});
+  const d = await r.json();
+  $('toolMsg').textContent = d.ok
+    ? `Retrained on ${d.n} ratings (loss ${d.loss.toFixed(3)}).`
+    : `Not retrained: ${d.reason}.`;
+  await refreshStats();
+};
+
+// ---- stats ----
+async function refreshStats(){
+  const r = await adminFetch('/api/admin/stats');
+  if(!r.ok) throw new Error('unauthorized');
+  const d = await r.json();
+  $('sRated').textContent = d.ratings;
+  $('sQueue').textContent = d.unrated;
+  $('sPub').textContent = d.public_pending;
+  $('sModel').textContent = d.has_trained_model ? 'model: trained'
+    : (d.has_prior ? 'model: prior only' : 'model: untrained');
+  const s = d.settings || {};
+  $('sSettings').textContent =
+    `skip: ${s.skip_gender} · order: ${s.queue_order} · auto-retrain: ` +
+    `${s.retrain_every_n_ratings ? 'every '+s.retrain_every_n_ratings : 'off'}`;
+  const ul = $('recent'); ul.innerHTML = '';
+  (d.recent||[]).forEach(x => {
+    const li = document.createElement('li');
+    const c = scoreColor(x.score);
+    li.innerHTML = `<span class="muted">${x.source}</span>` +
+      `<b style="color:${c}">${x.score.toFixed(1)}</b>`;
+    ul.appendChild(li);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Rater</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">personal taste model</div>
+  <h1>Rate a photo</h1>
+  <p class="sub">Upload a photo and the model predicts a score from 0 to 10.</p>
+
+  <div class="panel">
+    <div id="drop" class="drop">
+      <p style="margin:0 0 10px">Drop a photo here, or</p>
+      <button class="btn-primary" id="pick">Choose a photo</button>
+      <input id="file" type="file" accept="image/*" class="hidden">
+      <p class="small muted" id="fname" style="margin-top:10px"></p>
+    </div>
+    <div class="row" style="margin-top:14px; justify-content:flex-end">
+      <button class="btn-primary" id="go" disabled>Rate it</button>
+    </div>
+  </div>
+
+  <div id="result" class="panel hidden">
+    <div class="faces-row" id="facesRow"></div>
+    <div class="score-wrap">
+      <img id="face" class="face" alt="selected face">
+      <div>
+        <div id="gauge" class="gauge"><div class="inner">
+          <div class="score-num" id="num">–</div>
+        </div></div>
+      </div>
+      <div>
+        <div class="score-out">score out of 10</div>
+        <div id="meta" class="small muted" style="margin-top:6px"></div>
+      </div>
+    </div>
+    <div id="msg" class="notice hidden" style="margin-top:14px"></div>
+  </div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const file = document.getElementById('file');
+const drop = document.getElementById('drop');
+const go = document.getElementById('go');
+const fnameEl = document.getElementById('fname');
+let chosen = null;
+
+document.getElementById('pick').onclick = () => file.click();
+file.onchange = () => setFile(file.files[0]);
+['dragover','dragenter'].forEach(e => drop.addEventListener(e, ev => {
+  ev.preventDefault(); drop.classList.add('hl');
+}));
+['dragleave','drop'].forEach(e => drop.addEventListener(e, ev => {
+  ev.preventDefault(); drop.classList.remove('hl');
+}));
+drop.addEventListener('drop', ev => setFile(ev.dataTransfer.files[0]));
+
+function setFile(f){
+  if(!f) return;
+  chosen = f; go.disabled = false;
+  fnameEl.textContent = f.name;
+}
+
+go.onclick = async () => {
+  if(!chosen) return;
+  go.disabled = true; go.innerHTML = '<span class="spin"></span> Rating…';
+  const fd = new FormData(); fd.append('file', chosen);
+  try{
+    const r = await fetch('/api/rate', {method:'POST', body:fd});
+    const d = await r.json();
+    showResult(d);
+  }catch(e){
+    showResult({status:'error', message:'Something went wrong. Try again.'});
+  }
+  go.disabled = false; go.textContent = 'Rate it';
+};
+
+let publicFaces = [];
+
+function showResult(d){
+  const result = document.getElementById('result');
+  result.classList.remove('hidden');
+  const msg = document.getElementById('msg');
+
+  if(d.status !== 'ok' || !d.faces || !d.faces.length){
+    document.getElementById('facesRow').innerHTML = '';
+    document.getElementById('num').textContent = '–';
+    document.getElementById('gauge').style.setProperty('--v', 0);
+    document.getElementById('face').style.visibility = 'hidden';
+    document.getElementById('meta').textContent = '';
+    msg.textContent = d.message || 'No face detected in this photo.';
+    msg.classList.remove('hidden'); msg.classList.remove('warn');
+    return;
+  }
+
+  publicFaces = d.faces;
+  const row = document.getElementById('facesRow');
+  row.innerHTML = '';
+  publicFaces.forEach(f => {
+    const el = document.createElement('div');
+    el.className = 'fthumb' + (f.is_male ? ' male' : '');
+    el.dataset.index = f.index;
+    el.innerHTML = `<img src="${f.face}" alt="face ${f.index}">` +
+      (f.is_male ? '<span class="mtag">M</span>'
+                 : (f.score!=null ? `<span class="badge" style="background:${scoreColor(f.score)}">${f.score.toFixed(1)}</span>` : ''));
+    el.onclick = () => selectPublicFace(f.index);
+    row.appendChild(el);
+  });
+  row.style.display = publicFaces.length > 1 ? 'flex' : 'none';
+
+  // default to the first rateable face, else the first face
+  const first = publicFaces.find(f => !f.is_male) || publicFaces[0];
+  selectPublicFace(first.index);
+}
+
+function selectPublicFace(idx){
+  const f = publicFaces.find(x => x.index === idx);
+  if(!f) return;
+  document.querySelectorAll('.fthumb').forEach(el =>
+    el.classList.toggle('sel', parseInt(el.dataset.index,10) === idx));
+  const face = document.getElementById('face');
+  const num = document.getElementById('num');
+  const gauge = document.getElementById('gauge');
+  const meta = document.getElementById('meta');
+  const msg = document.getElementById('msg');
+
+  face.src = f.face; face.style.visibility = 'visible';
+  meta.textContent = `${f.sex==='M'?'male':'female'}${f.age>=0?`, ~${f.age}y`:''}` +
+    (publicFaces.length>1 ? ` · face ${idx+1} of ${publicFaces.length}` : '');
+  msg.classList.add('hidden'); msg.classList.remove('warn');
+
+  if(f.score != null){
+    renderGauge(gauge, num, f.score);
+  } else {
+    num.textContent = '–'; num.style.color = 'var(--muted)';
+    gauge.style.setProperty('--v', 0);
+    msg.textContent = f.note || 'Not rated.';
+    msg.classList.remove('hidden');
+    if(f.is_male) msg.classList.add('warn');
+  }
+}
+</script>
+</body>
+</html>
